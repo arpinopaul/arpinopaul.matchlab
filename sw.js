@@ -1,35 +1,68 @@
-/* Matchday Lab static app shell. Remote football endpoints are always network-only. */
-const CACHE_VERSION = 'matchday-lab-shell-v5-github-1';
-const SHELL = [
-  './', './index.html', './manifest.webmanifest',
-  './favicon.svg', './icons/icon-192.png', './icons/icon-512.png',
-  './icons/apple-touch-icon.png'
-];
-
-self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_VERSION).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
-});
-
-self.addEventListener('activate', event => {
-  event.waitUntil(Promise.all([
-    caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('matchday-lab-shell-') && key !== CACHE_VERSION).map(key => caches.delete(key)))),
-    self.clients.claim()
-  ]));
-});
-
-self.addEventListener('fetch', event => {
-  const request = event.request;
-  if (request.method !== 'GET') return;
-  const url = new URL(request.url);
-  // Do not cache third-party API responses, scores, club badges or data feeds.
-  if (url.origin !== self.location.origin || !url.pathname.startsWith(new URL(self.registration.scope).pathname)) return;
-  event.respondWith(
-    fetch(request).then(response => {
-      if (response.ok) {
-        const copy = response.clone();
-        event.waitUntil(caches.open(CACHE_VERSION).then(cache => cache.put(request, copy)));
+/* Only project assets belong in this cache. Scores always use the network. */
+const root = self.registration.scope;
+const prefix = 'matchday-lab-shell-' + new URL(root).pathname + '-';
+const cacheName = prefix + 'v6.1.0';
+const files = [
+  './',
+  'index.html',
+  'manifest.webmanifest',
+  'favicon.svg',
+  'icons/apple-touch-icon.png',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'assets/fonts/Barlow.ttf',
+  'assets/fonts/Manrope.ttf',
+  'assets/style.css',
+  'data/football.js',
+  'data/meetings.js',
+  'data/comparison.js',
+  ...['app', 'feed', 'season', 'record', 'ui', 'model', 'match'].map((k) => 'assets/' + k + '.js'),
+].map((s) => new URL(s, root).href);
+self.addEventListener('install', (e) =>
+  e.waitUntil(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      await cache.addAll(files.map((href) => new Request(href, { cache: 'reload' })));
+      await self.skipWaiting();
+    })()
+  )
+);
+self.addEventListener('activate', (e) =>
+  e.waitUntil(
+    (async () => {
+      for (const name of await caches.keys()) {
+        if (name.startsWith(prefix) && name !== cacheName) await caches.delete(name);
+        if (name === 'matchday-lab-shell-v5-github-1') {
+          const old = await caches.open(name);
+          if (await old.match(root)) await caches.delete(name);
+        }
       }
-      return response;
-    }).catch(async () => (await caches.match(request)) || (request.mode === 'navigate' ? caches.match('./index.html') : Response.error()))
+      await self.clients.claim();
+    })()
+  )
+);
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET' || !req.url.startsWith(root)) return;
+  const href = new URL(req.url);
+  href.search = '';
+  href.hash = '';
+  if (!files.includes(href.href)) return;
+  e.respondWith(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      try {
+        const reply = await fetch(req);
+        if (reply.ok) {
+          try {
+            await cache.put(href.href, reply.clone());
+          } catch {}
+          return reply;
+        }
+        return (await cache.match(href.href)) || reply;
+      } catch {
+        return (await cache.match(href.href)) || Response.error();
+      }
+    })()
   );
 });
